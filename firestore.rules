@@ -1,0 +1,97 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- HELPER FUNCTIONS ---
+
+    // 1. Verifica autenticação básica
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // 2. Verifica se é o dono do documento
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // 3. Verifica se é MASTER ADMIN (via Custom Claims do Token)
+    // O backend (API Route) é responsável por manter este claim sincronizado.
+    function isMaster() {
+      return isSignedIn() && 
+             request.auth.token.keys().hasAll(['adminMaster']) && 
+             request.auth.token.adminMaster == true;
+    }
+
+    // 4. Verifica Permissão Granular (via Custom Claims do Token)
+    // Ex: hasPerm('manage_structure')
+    function hasPerm(perm) {
+      return isSignedIn() && 
+             request.auth.token.keys().hasAll(['perms']) && 
+             perm in request.auth.token.perms;
+    }
+
+    // --- REGRAS POR COLEÇÃO ---
+
+    // 1. ESTRUTURA (Units, Ministries, OrgRoles)
+    // Read: Aberto para autenticados (necessário para dropdowns e visualização de perfil).
+    // Write: NEGADO no Client. Deve ser feito via API Routes (Server-side).
+    match /units/{id} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+    match /ministries/{id} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+    match /orgRoles/{id} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // 2. USUÁRIOS
+    match /users/{userId} {
+      // Read: O próprio usuário, Master, ou quem tem permissão de gerir usuários.
+      allow read: if isOwner(userId) || isMaster() || hasPerm('manage_users') || hasPerm('view_dashboard');
+      
+      // Update: O próprio usuário pode editar APENAS campos cosméticos.
+      // Tentar alterar 'globalRoles', 'claims' ou 'appPermissions' resultará em PERMISSION_DENIED.
+      allow update: if isOwner(userId) 
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'phoneNumber']);
+      
+      // Create/Delete: NEGADO no Client. Criação é automática via Auth Trigger ou API.
+      allow create, delete: if false;
+    }
+
+    // 3. VÍNCULOS E ATRIBUIÇÕES (Critical Data)
+    // Read: Master ou Gestores de RH/Estrutura.
+    // Write: NEGADO no Client. Feito exclusivamente via API Routes.
+    match /roleAssignments/{id} {
+      allow read: if isMaster() || hasPerm('manage_roles');
+      allow write: if false;
+    }
+    match /unitMemberships/{id} {
+      allow read: if isMaster() || hasPerm('manage_users') || hasPerm('memberships_manage');
+      allow write: if false;
+    }
+    match /ministryMemberships/{id} {
+      allow read: if isMaster() || hasPerm('manage_users') || hasPerm('memberships_manage');
+      allow write: if false;
+    }
+
+    // 4. LOGS DE AUDITORIA
+    // Read: Master ou Auditores.
+    // Write: NEGADO no Client. Logs críticos são gerados pelo Server. 
+    // (Se desejar logs de frontend menos críticos, crie uma coleção separada 'clientLogs' ou use API).
+    match /auditLogs/{id} {
+      allow read: if isMaster() || hasPerm('audit_logs');
+      allow write: if false;
+    }
+    
+    // 5. APPS (Se houver coleções específicas de apps, definir aqui)
+    match /appData/{docId} {
+      allow read, write: if false; // Padrão seguro
+    }
+  }
+}

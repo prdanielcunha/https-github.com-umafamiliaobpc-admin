@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="pt-BR" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Admin Central | Família OBPC</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&family=Outfit:wght@400;700;900&display=swap" rel="stylesheet">
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['Inter', 'sans-serif'],
+              display: ['Outfit', 'sans-serif'],
+            },
+            colors: {
+              primary: '#EAB308', // OBPC Gold
+              brand: {
+                950: '#020617', // Deep Navy Background
+                900: '#0b1120', // Card Secondary
+                800: '#1e293b', // Borders/Hover
+                700: '#334155',
+              },
+            },
+            borderRadius: {
+              'obpc': '40px',
+              'xl': '1rem',
+              '2xl': '1.5rem',
+              '3xl': '2rem',
+            },
+            letterSpacing: {
+              tighter: '-0.05em',
+              widest: '0.2em',
+              extreme: '0.3em',
+            },
+            animation: {
+              'pulse-slow': 'pulse 4s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+            }
+          }
+        }
+      }
+    </script>
+    <style>
+      body {
+        background-color: #020617;
+        color: #f1f5f9;
+        font-family: 'Inter', sans-serif;
+        -webkit-font-smoothing: antialiased;
+        background-image: 
+          radial-gradient(at 0% 0%, rgba(234, 179, 8, 0.08) 0px, transparent 40%),
+          radial-gradient(at 100% 100%, rgba(59, 130, 246, 0.04) 0px, transparent 40%);
+        background-attachment: fixed;
+        min-height: 100vh;
+      }
+      
+      .glass-card {
+        background-color: rgba(255, 255, 255, 0.02);
+        backdrop-filter: blur(24px);
+        border: 1px solid rgba(255, 255, 255, 0.05);
+      }
+      
+      .glass-panel {
+        background-color: rgba(2, 6, 23, 0.85);
+        backdrop-filter: blur(12px);
+      }
+
+      ::-webkit-scrollbar {
+        width: 4px;
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, 0.1);
+        border-radius: 10px;
+      }
+    </style>
+  <script type="importmap">
+{
+  "imports": {
+    "firebase/": "https://esm.sh/firebase@^12.8.0/",
+    "react-dom/": "https://esm.sh/react-dom@^19.2.4/",
+    "react/": "https://esm.sh/react@^19.2.4/",
+    "react": "https://esm.sh/react@^19.2.4",
+    "clsx": "https://esm.sh/clsx@^2.1.1",
+    "tailwind-merge": "https://esm.sh/tailwind-merge@^3.4.0",
+    "lucide-react": "https://esm.sh/lucide-react@^0.563.0",
+    "react-router-dom": "https://esm.sh/react-router-dom@^7.13.0",
+    "recharts": "https://esm.sh/recharts@^3.7.0",
+    "firebase-functions/": "https://esm.sh/firebase-functions@^7.0.5/",
+    "firebase-admin": "https://esm.sh/firebase-admin@^13.6.0",
+    "next/": "https://esm.sh/next@^16.1.6/",
+    "server-only": "https://esm.sh/server-only@^0.0.1",
+    "next": "https://esm.sh/next@^16.1.6"
+  }
+}
+</script>
+</head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
