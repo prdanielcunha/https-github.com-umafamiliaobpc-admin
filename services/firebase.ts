@@ -1,5 +1,4 @@
-
-import { initializeApp, getApp, getApps } from "firebase/app";
+import * as firebaseApp from "firebase/app";
 import { 
   getAuth, GoogleAuthProvider, signInWithPopup, signInWithEmailAndPassword,
   sendPasswordResetEmail, signOut as firebaseSignOut, onAuthStateChanged, IdTokenResult
@@ -32,35 +31,60 @@ let db: any = null;
 
 if (isFirebaseConfigured) {
   try {
-    app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+    app = firebaseApp.getApps().length === 0 ? firebaseApp.initializeApp(firebaseConfig) : firebaseApp.getApp();
     auth = getAuth(app);
     db = getFirestore(app);
   } catch (e) { console.error("Firebase init failed", e); }
 }
 
-// --- HELPER: API CALLER ---
+// --- HELPER: API CALLER ROBUSTO ---
 const callApi = async (endpoint: string, body: any) => {
   if (!auth?.currentUser) throw new Error("Usuário não autenticado");
   
   const token = await auth.currentUser.getIdToken();
-  const res = await fetch(`/api/admin/${endpoint}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`
-    },
-    body: JSON.stringify(body)
-  });
-
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.error || "Falha na requisição API");
-  }
-
-  // Force token refresh on client to get new claims immediately
-  await auth.currentUser.getIdToken(true);
   
-  return res.json();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000); // 15 segundos max
+
+  try {
+    const res = await fetch(`/api/admin/${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+
+    clearTimeout(timeoutId);
+
+    if (!res.ok) {
+      let errorMessage = `Erro ${res.status}: ${res.statusText}`;
+      try {
+        const text = await res.text();
+        try {
+          const json = JSON.parse(text);
+          if (json.error) errorMessage = json.error;
+          else if (json.message) errorMessage = json.message;
+        } catch {
+          if (text.length < 200) errorMessage += ` - ${text}`;
+          else errorMessage += " (Resposta inválida do servidor)";
+        }
+      } catch (e) {}
+      throw new Error(errorMessage);
+    }
+
+    // Force token refresh if needed in some cases, but usually optional here
+    // await auth.currentUser.getIdToken(true); 
+    return res.json();
+  } catch (error: any) {
+    clearTimeout(timeoutId);
+    if (error.name === 'AbortError') {
+      throw new Error("O servidor demorou muito para responder (Timeout). Verifique as variáveis de ambiente na Vercel.");
+    }
+    throw error;
+  }
 };
 
 // --- AUTH ---
@@ -74,8 +98,13 @@ export const logout = () => auth ? firebaseSignOut(auth) : window.location.reloa
 
 export const getUserProfile = async (uid: string) => {
   if (!db) return null;
-  const snap = await getDoc(doc(db, "users", uid));
-  return snap.exists() ? { uid, ...snap.data() } as UserProfile : null;
+  try {
+    const snap = await getDoc(doc(db, "users", uid));
+    return snap.exists() ? { uid, ...snap.data() } as UserProfile : null;
+  } catch (e) {
+    console.error("getUserProfile failed", e);
+    return null;
+  }
 };
 
 // --- SERVERLESS API CALLS (SECURE OPS) ---
@@ -99,29 +128,39 @@ export const callRevokeAccess = async (targetUid: string, assignmentId: string) 
 // --- LOGGING ---
 export const logAction = async (actor: UserProfile, action: string, details: string) => {
   if (!db) return;
-  // Fallback client-side logging for non-critical actions.
-  // Critical actions (Grant/Revoke) are logged server-side by the API.
-  await addDoc(collection(db, "auditLogs"), {
-    actorUid: actor.uid,
-    actorName: actor.displayName || actor.email,
-    action,
-    details,
-    timestamp: serverTimestamp()
-  });
+  try {
+    await addDoc(collection(db, "auditLogs"), {
+      actorUid: actor.uid,
+      actorName: actor.displayName || actor.email,
+      action,
+      details,
+      timestamp: serverTimestamp()
+    });
+  } catch (e) { console.error(e); }
 };
 
 export const fetchAuditLogs = async (): Promise<AuditLog[]> => {
   if (!db) return [];
-  const q = query(collection(db, "auditLogs"), orderBy("timestamp", "desc"));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as AuditLog));
+  try {
+    const q = query(collection(db, "auditLogs"), orderBy("timestamp", "desc"));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as AuditLog));
+  } catch (e) {
+    console.warn("fetchAuditLogs error", e);
+    return [];
+  }
 };
 
 // --- 1. USERS ---
 export const fetchUsers = async (): Promise<UserProfile[]> => {
   if (!db) return [];
-  const snapshot = await getDocs(collection(db, "users"));
-  return snapshot.docs.map(d => ({ uid: d.id, ...d.data() } as UserProfile));
+  try {
+    const snapshot = await getDocs(collection(db, "users"));
+    return snapshot.docs.map(d => ({ uid: d.id, ...d.data() } as UserProfile));
+  } catch (e) {
+    console.warn("fetchUsers error", e);
+    return [];
+  }
 };
 
 export const updateUserProfile = async (actor: UserProfile, target: UserProfile, updates: Partial<UserProfile>) => {
@@ -132,8 +171,6 @@ export const updateUserProfile = async (actor: UserProfile, target: UserProfile,
 
 export const syncMasterUser = async (user: UserProfile) => {
   if (!db) return;
-  // This is purely for UI cache in /users collection. 
-  // Real permission is handled by Cloud Functions + Claims
   const userRef = doc(db, "users", user.uid);
   await setDoc(userRef, { 
     uid: user.uid, 
@@ -146,9 +183,11 @@ export const syncMasterUser = async (user: UserProfile) => {
 // --- 2. UNITS ---
 export const fetchUnits = async (): Promise<Unit[]> => {
   if (!db) return [];
-  const q = query(collection(db, "units"), orderBy("name"));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as Unit));
+  try {
+    const q = query(collection(db, "units"), orderBy("name"));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as Unit));
+  } catch (e) { return []; }
 };
 
 export const createUnit = async (actor: UserProfile, data: Partial<Unit>) => {
@@ -167,9 +206,11 @@ export const updateUnit = async (actor: UserProfile, id: string, data: Partial<U
 // --- 3. MINISTRIES ---
 export const fetchMinistries = async (): Promise<Ministry[]> => {
   if (!db) return [];
-  const q = query(collection(db, "ministries"), orderBy("name"));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as Ministry));
+  try {
+    const q = query(collection(db, "ministries"), orderBy("name"));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as Ministry));
+  } catch (e) { return []; }
 };
 
 export const createMinistry = async (actor: UserProfile, data: Partial<Ministry>) => {
@@ -187,9 +228,11 @@ export const deleteMinistry = async (actor: UserProfile, id: string) => {
 // --- 4 & 5. MEMBERSHIPS (N:N) ---
 export const fetchUserUnitMemberships = async (uid: string): Promise<UnitMembership[]> => {
   if (!db) return [];
-  const q = query(collection(db, "unitMemberships"), where("uid", "==", uid));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as UnitMembership));
+  try {
+    const q = query(collection(db, "unitMemberships"), where("uid", "==", uid));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as UnitMembership));
+  } catch (e) { return []; }
 };
 
 export const addUserToUnit = async (actor: UserProfile, uid: string, unitId: string, isPrimary: boolean) => {
@@ -221,9 +264,11 @@ export const removeUserFromUnit = async (actor: UserProfile, membershipId: strin
 
 export const fetchUserMinistryMemberships = async (uid: string): Promise<MinistryMembership[]> => {
   if (!db) return [];
-  const q = query(collection(db, "ministryMemberships"), where("uid", "==", uid));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as MinistryMembership));
+  try {
+    const q = query(collection(db, "ministryMemberships"), where("uid", "==", uid));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as MinistryMembership));
+  } catch (e) { return []; }
 };
 
 export const addUserToMinistry = async (actor: UserProfile, uid: string, ministryId: string, functions: MinistryFunctions = {}) => {
@@ -251,9 +296,11 @@ export const removeUserFromMinistry = async (actor: UserProfile, membershipId: s
 // --- 6. ORG ROLES (CATALOG) ---
 export const fetchOrgRoles = async (): Promise<OrgRole[]> => {
   if (!db) return [];
-  const q = query(collection(db, "orgRoles"), orderBy("label"));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as OrgRole));
+  try {
+    const q = query(collection(db, "orgRoles"), orderBy("label"));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as OrgRole));
+  } catch (e) { return []; }
 };
 
 export const createOrgRole = async (actor: UserProfile, data: Partial<OrgRole>) => {
@@ -271,16 +318,15 @@ export const deleteOrgRole = async (actor: UserProfile, id: string) => {
 // --- 7. ROLE ASSIGNMENTS ---
 export const fetchAssignments = async (): Promise<RoleAssignment[]> => {
   if (!db) return [];
-  const q = query(collection(db, "roleAssignments"), where("status", "==", "active"));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as RoleAssignment));
+  try {
+    const q = query(collection(db, "roleAssignments"), where("status", "==", "active"));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as RoleAssignment));
+  } catch (e) { return []; }
 };
 
 export const createAssignment = async (actor: UserProfile, data: Partial<RoleAssignment>) => {
   if (!db) return;
-  // Fallback to client-side write if permission allows (e.g. Master), 
-  // BUT for system roles, the UI calls `callGrantAccess` (server-side).
-  // This function is kept for legacy or non-system assignments.
   await addDoc(collection(db, "roleAssignments"), {
     ...data,
     status: 'active',
@@ -292,7 +338,6 @@ export const createAssignment = async (actor: UserProfile, data: Partial<RoleAss
 
 export const endAssignment = async (actor: UserProfile, id: string) => {
   if (!db) return;
-  // Note: For system roles, use `callRevokeAccess`.
   await updateDoc(doc(db, "roleAssignments", id), {
     status: 'inactive',
     endAt: serverTimestamp()
@@ -303,7 +348,6 @@ export const endAssignment = async (actor: UserProfile, id: string) => {
 // --- GLOBAL & APP ROLES (PERMISSION SYSTEM) ---
 export const updateUserGlobalRoles = async (actor: UserProfile, target: UserProfile, roles: GlobalRoles) => {
   if (!db) return;
-  // DEPRECATED: Use callSetAdminMaster instead for security
   await updateDoc(doc(db, "users", target.uid), { globalRoles: roles });
   await logAction(actor, "UPDATE_GLOBAL_ROLES", `Atualizou roles globais de ${target.displayName || target.email}`);
 };
@@ -316,123 +360,24 @@ export const updateUserAppRoles = async (actor: UserProfile, target: UserProfile
 
 export const getAppRolesForUser = async (appId: string, uid: string) => {
   if (!db) return {};
-  const snap = await getDoc(doc(db, "users", uid));
-  if (snap.exists()) {
-    const data = snap.data();
-    return data.appPermissions?.[appId] || {};
-  }
-  return {};
+  try {
+    const snap = await getDoc(doc(db, "users", uid));
+    if (snap.exists()) {
+      const data = snap.data();
+      return data.appPermissions?.[appId] || {};
+    }
+    return {};
+  } catch (e) { return {}; }
 };
 
 // --- SEED DATABASE ---
 export const seedDatabase = async (actor: UserProfile) => {
-  if (!db) return;
-  const batch = writeBatch(db);
-
-  // 1. Data Structures with Deterministic IDs
-  const UNITS = [
-    { id: "monte_castelo", name: "Monte Castelo", city: "Cambé" },
-    { id: "industrial", name: "Industrial", city: "Londrina" }
-  ];
-
-  const MINISTRIES = [
-    // Monte Castelo
-    { id: "mc_louvor", name: "Ministério de Louvor", unit: "monte_castelo", cat: "music" },
-    { id: "mc_kids", name: "OBPC Kids", unit: "monte_castelo", cat: "kids" },
-    { id: "mc_onfire", name: "Jovens OnFire", unit: "monte_castelo", cat: "youth" },
-    { id: "mc_mulheres", name: "Rede de Mulheres", unit: "monte_castelo", cat: "women" },
-    { id: "mc_homens", name: "Rede de Homens", unit: "monte_castelo", cat: "men" },
-    { id: "mc_midia_tech", name: "Mídia & Tech", unit: "monte_castelo", cat: "media" },
-    { id: "mc_diaconia_recepcao", name: "Diaconia & Recepção", unit: "monte_castelo", cat: "service" },
-    { id: "mc_teatro_danca", name: "Teatro & Dança", unit: "monte_castelo", cat: "arts" },
-    // Industrial
-    { id: "ind_louvor", name: "Ministério de Louvor", unit: "industrial", cat: "music" },
-    { id: "ind_kids", name: "OBPC Kids", unit: "industrial", cat: "kids" },
-    { id: "ind_start", name: "Jovens Start", unit: "industrial", cat: "youth" },
-    { id: "ind_mulheres", name: "Rede de Mulheres", unit: "industrial", cat: "women" },
-    { id: "ind_homens", name: "Rede de Homens", unit: "industrial", cat: "men" },
-    { id: "ind_midia_tech", name: "Mídia & Tech", unit: "industrial", cat: "media" },
-    { id: "ind_diaconia_recepcao", name: "Diaconia & Recepção", unit: "industrial", cat: "service" },
-    { id: "ind_teatro_danca", name: "Teatro & Dança", unit: "industrial", cat: "arts" },
-  ];
-
-  const ROLES = [
-    // Eclesiásticos (No System Permissions)
-    { id: "pastor_presidente", label: "Pastor Presidente", category: "pastoral", scopeType: "unit" },
-    { id: "pastor_vice", label: "Pastor Vice-Presidente", category: "pastoral", scopeType: "unit" },
-    { id: "tesoureiro", label: "Tesoureiro(a)", category: "board", scopeType: "unit" },
-    { id: "secretaria", label: "Secretária(o) Eclesiástica", category: "board", scopeType: "unit" },
-    { id: "lider_ministerio", label: "Líder de Ministério", category: "ministry", scopeType: "ministry" },
-    { id: "membro_ativo", label: "Membro Ativo", category: "member", scopeType: "unit" },
-    { id: "frequentador", label: "Frequentador", category: "member", scopeType: "unit" },
-    { id: "visitante", label: "Visitante", category: "member", scopeType: "unit" },
-    
-    // Níveis de Acesso (System Access)
-    { 
-      id: "access_master_admin", 
-      label: "Master Admin", 
-      category: "system_access", 
-      scopeType: "global", 
-      permissions: ['view_dashboard', 'manage_users', 'manage_structure', 'manage_roles', 'manage_finance', 'audit_logs', 'view_reports', 'memberships_manage'] 
-    },
-    { 
-      id: "access_editor", 
-      label: "Editor", 
-      category: "system_access", 
-      scopeType: "global", 
-      permissions: ['view_dashboard', 'manage_users', 'view_reports'] 
-    },
-    { 
-      id: "access_user", 
-      label: "User", 
-      category: "system_access", 
-      scopeType: "global", 
-      permissions: [] 
-    }
-  ];
-
+  // Chamada via API (Server-side) para contornar regras do Firestore que bloqueiam escrita direta nessas coleções
   try {
-    // 2. Batch Operations (using setDoc with merge: true for Idempotency)
-    
-    // Units
-    UNITS.forEach(u => {
-      const ref = doc(db, "units", u.id);
-      batch.set(ref, { name: u.name, city: u.city, isActive: true }, { merge: true });
-    });
-
-    // Ministries
-    MINISTRIES.forEach(m => {
-      const ref = doc(db, "ministries", m.id);
-      batch.set(ref, { 
-        name: m.name, 
-        unitScope: m.unit, 
-        category: m.cat,
-        isActive: true 
-      }, { merge: true });
-    });
-
-    // Roles
-    ROLES.forEach(r => {
-      const ref = doc(db, "orgRoles", r.id);
-      batch.set(ref, { 
-        label: r.label, 
-        category: r.category, 
-        scopeType: r.scopeType,
-        permissions: r.permissions || [],
-        isActive: true 
-      }, { merge: true });
-    });
-
-    await batch.commit();
-    await logAction(actor, "SEED_DATABASE_SAFE", "Executou seed idempotente do sistema.");
-    
-    return {
-      units: UNITS.length,
-      ministries: MINISTRIES.length,
-      roles: ROLES.length
-    };
+    const response = await callApi('seed', {});
+    return response.data;
   } catch (error) {
-    console.error("Safe Seed failed:", error);
+    console.error("Seed falhou:", error);
     throw error;
   }
 };

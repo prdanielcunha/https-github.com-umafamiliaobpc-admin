@@ -2,32 +2,38 @@
 import React, { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { 
-  LayoutDashboard, Users, Shield, Grid, RefreshCw, LogOut, Menu, Bell, X, Building2, Briefcase, UserCheck
+  LayoutDashboard, Users, Shield, Grid, RefreshCw, LogOut, Menu, X, Building2, Briefcase, UserCheck
 } from 'lucide-react';
 import { cn } from './ui';
 import { UserProfile } from '../types';
-import { useAuth } from '../App';
 
 export const Layout = ({ children, userProfile, signOut }: { children?: React.ReactNode; userProfile: UserProfile | null; signOut: () => void }) => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const location = useLocation();
-  const { hasPerm, isMaster } = useAuth();
+
+  // Helper logic moved here to avoid circular dependency with App.tsx
+  const isMaster = !!userProfile?.globalRoles?.adminMaster || !!userProfile?.claims?.adminMaster;
+  
+  const hasPerm = (perm: string) => {
+    if (isMaster) return true;
+    return userProfile?.claims?.perms?.includes(perm) || false;
+  };
 
   const navItems = [
     { label: 'Dashboard', icon: LayoutDashboard, path: '/', perm: 'view_dashboard' },
-    { label: 'Diretório', icon: Users, path: '/users', perm: 'manage_users' }, // Ou view_users se existisse, usando manage para simplificar
+    { label: 'Diretório', icon: Users, path: '/users', perm: 'manage_users' },
     { label: 'Estrutura', icon: Building2, path: '/structure', perm: 'manage_structure' },
     { label: 'Cargos', icon: Briefcase, path: '/roles', perm: 'manage_roles' },
     { label: 'Atribuições', icon: UserCheck, path: '/assignments', perm: 'manage_roles' },
-    { label: 'Acessos & Gov.', icon: Shield, path: '/governance', perm: 'audit_logs' }, // Permite auditores verem, mas só masters editam
-    // { label: 'Acessos App', icon: Grid, path: '/apps' },
-    // { label: 'Migração', icon: RefreshCw, path: '/migration' },
+    { label: 'Acessos & Gov.', icon: Shield, path: '/governance', perm: 'audit_logs' },
+    // { label: 'Acessos App', icon: Grid, path: '/apps', perm: 'view_dashboard' },
+    // { label: 'Migração', icon: RefreshCw, path: '/migration', perm: 'admin_master' },
   ];
 
-  const visibleNavItems = navItems.filter(item => isMaster() || hasPerm(item.perm));
+  const visibleNavItems = navItems.filter(item => isMaster || hasPerm(item.perm));
 
   return (
-    <div className="min-h-screen flex relative selection:bg-primary selection:text-brand-950 overflow-x-hidden">
+    <div className="min-h-screen flex relative selection:bg-primary selection:text-brand-950 overflow-x-hidden bg-brand-950">
       <div className="fixed top-0 right-0 w-[300px] md:w-[1000px] h-[300px] md:h-[1000px] bg-primary/5 rounded-full blur-[80px] md:blur-[140px] pointer-events-none -z-10" />
       
       <aside className="hidden lg:flex w-72 flex-col glass-panel border-r border-white/5 fixed h-full z-40">

@@ -8,40 +8,44 @@ export async function POST(request: Request) {
     const decodedToken = await verifyAuth(request);
     if (!decodedToken) return errorResponse("Unauthorized", 401);
 
+    // Permitir via variável de ambiente OU hardcoded para o e-mail do dono específico
     const ownerEmail = process.env.OWNER_EMAIL;
-    if (!ownerEmail) return errorResponse("Server misconfiguration: OWNER_EMAIL not set", 500);
+    const hardcodedOwner = "pastordanielpcunha@gmail.com";
 
-    if (decodedToken.email !== ownerEmail) {
-      return errorResponse("Access denied. You are not the system owner.", 403);
+    const requestEmail = decodedToken.email;
+
+    // Verificação de segurança: Só permite se o e-mail do token for o do dono
+    const isOwner = requestEmail === ownerEmail || requestEmail === hardcodedOwner;
+
+    if (!isOwner) {
+      return errorResponse(`Access denied. You (${requestEmail}) are not the system owner.`, 403);
     }
 
     const db = adminDb();
     
-    // Safety check: Is there already an admin master?
-    // We only allow bootstrap if NO users have adminMaster: true in globalRoles
-    // OR if the caller *is* the owner attempting recovery.
-    // For this implementation, we simply allow the Owner to always restore their own access.
-    
-    // 1. Update DB
+    // 1. Update DB (Fonte da verdade visual)
     await db.collection("users").doc(decodedToken.uid).set({
-      email: decodedToken.email,
+      email: requestEmail,
+      displayName: decodedToken.name || "Master Admin",
+      photoURL: decodedToken.picture || null,
       globalRoles: { adminMaster: true }
     }, { merge: true });
 
-    // 2. Sync Claims
+    // 2. Sync Claims (Fonte da verdade segurança - Token)
     await calculateAndSyncClaims(decodedToken.uid);
 
     // 3. Audit
     await logAudit(
       decodedToken.uid, 
-      decodedToken.email || "Owner", 
+      requestEmail || "Owner", 
       "BOOTSTRAP_SYSTEM", 
-      "System Owner initialized/restored Master Admin access."
+      "System Owner initialized/restored Master Admin access manually."
     );
 
-    return NextResponse.json({ success: true, message: "Bootstrap successful. Refresh your browser." });
+    return NextResponse.json({ success: true, message: "Acesso Master restaurado com sucesso. A página será recarregada." });
 
   } catch (error: any) {
+    console.error("Bootstrap error:", error);
     return errorResponse(error.message, 500);
   }
 }
